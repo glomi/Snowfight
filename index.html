@@ -594,22 +594,95 @@
         return (px - nearestX) ** 2 + (py - nearestY) ** 2;
       }
 
+      function segmentCircleImpact(ax, ay, bx, by, cx, cy, radius) {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const lengthSquared = dx * dx + dy * dy;
+        if (lengthSquared === 0) return null;
+
+        const offsetX = ax - cx;
+        const offsetY = ay - cy;
+        const c = offsetX * offsetX + offsetY * offsetY - radius * radius;
+        const b = 2 * (offsetX * dx + offsetY * dy);
+        const discriminant = b * b - 4 * lengthSquared * c;
+        if (discriminant < 0) return null;
+
+        const t = c <= 0 ? 0 : (-b - Math.sqrt(discriminant)) / (2 * lengthSquared);
+        if (t < 0 || t > 1) return null;
+
+        const x = ax + dx * t;
+        const y = ay + dy * t;
+        const normalLength = Math.hypot(x - cx, y - cy);
+        const nx = normalLength ? (x - cx) / normalLength : -dx / Math.sqrt(lengthSquared);
+        const ny = normalLength ? (y - cy) / normalLength : -dy / Math.sqrt(lengthSquared);
+        return { t, x, y, nx, ny };
+      }
+
+      function segmentWallImpact(ax, ay, bx, by, radius) {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const min = 1 + radius;
+        const max = WORLD_SIZE - 1 - radius;
+        let hitX = null;
+        let hitY = null;
+
+        if (dx < 0 && bx < min) hitX = (min - ax) / dx;
+        else if (dx > 0 && bx > max) hitX = (max - ax) / dx;
+        if (dy < 0 && by < min) hitY = (min - ay) / dy;
+        else if (dy > 0 && by > max) hitY = (max - ay) / dy;
+
+        const t = Math.min(hitX ?? Infinity, hitY ?? Infinity);
+        if (t > 1) return null;
+        return {
+          t,
+          x: Math.max(min, Math.min(max, ax + dx * t)),
+          y: Math.max(min, Math.min(max, ay + dy * t)),
+          hitX: hitX !== null && Math.abs(hitX - t) < 1e-9,
+          hitY: hitY !== null && Math.abs(hitY - t) < 1e-9
+        };
+      }
+
       function updateSnowballs(dt) {
         const remaining = [];
         for (const ball of snowballs) {
           const nextX = ball.x + ball.vx * dt;
           const nextY = ball.y + ball.vy * dt;
           ball.life -= dt;
-          const hitObstacle = obstacles.some((obstacle) =>
-            segmentDistanceSquared(ball.x, ball.y, nextX, nextY, obstacle.x, obstacle.y) < (ball.radius + obstacle.r * 0.8) ** 2
-          );
-          if (hitObstacle || ball.life <= 0 || !isInsideWorld(nextX, nextY, 0)) continue;
+          const wallImpact = segmentWallImpact(ball.x, ball.y, nextX, nextY, ball.radius);
+          let obstacleImpact = null;
+          for (const obstacle of obstacles) {
+            const impact = segmentCircleImpact(
+              ball.x, ball.y, nextX, nextY,
+              obstacle.x, obstacle.y, ball.radius + obstacle.r * 0.8
+            );
+            if (impact && obstacle.type === "rock" && ball.vx * impact.nx + ball.vy * impact.ny >= 0) continue;
+            if (impact && (!obstacleImpact || impact.t < obstacleImpact.t)) {
+              obstacleImpact = { ...impact, obstacle };
+            }
+          }
+          if (ball.life <= 0) continue;
+
+          const wallHitFirst = wallImpact && (!obstacleImpact || wallImpact.t < obstacleImpact.t);
+          const endX = wallHitFirst ? wallImpact.x : nextX;
+          const endY = wallHitFirst ? wallImpact.y : nextY;
+          if (!wallHitFirst && obstacleImpact?.obstacle.type === "tree") continue;
+          if (!wallHitFirst && obstacleImpact?.obstacle.type === "rock") {
+            const velocityAlongNormal = ball.vx * obstacleImpact.nx + ball.vy * obstacleImpact.ny;
+            ball.vx -= 2 * velocityAlongNormal * obstacleImpact.nx;
+            ball.vy -= 2 * velocityAlongNormal * obstacleImpact.ny;
+            const separation = ball.radius + obstacleImpact.obstacle.r * 0.8 + 0.02;
+            ball.x = obstacleImpact.x + obstacleImpact.nx * separation;
+            ball.y = obstacleImpact.y + obstacleImpact.ny * separation;
+            remaining.push(ball);
+            continue;
+          }
+          if (!wallHitFirst && !isInsideWorld(nextX, nextY, 0)) continue;
 
           let hitPlayer = false;
           for (const target of players) {
             if (target.id === ball.owner) continue;
             const hitRadius = ball.radius + target.radius;
-            if (segmentDistanceSquared(ball.x, ball.y, nextX, nextY, target.x, target.y) < hitRadius * hitRadius) {
+            if (segmentDistanceSquared(ball.x, ball.y, endX, endY, target.x, target.y) < hitRadius * hitRadius) {
               if (target.shield <= 0) {
                 players[ball.owner].score += 1;
                 scoreEls[ball.owner].textContent = String(players[ball.owner].score);
@@ -624,8 +697,12 @@
             }
           }
           if (!hitPlayer) {
-            ball.x = nextX;
-            ball.y = nextY;
+            ball.x = endX;
+            ball.y = endY;
+            if (wallHitFirst) {
+              if (wallImpact.hitX) ball.vx = -ball.vx;
+              if (wallImpact.hitY) ball.vy = -ball.vy;
+            }
             remaining.push(ball);
           }
         }
