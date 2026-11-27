@@ -100,6 +100,7 @@
 
     .score-card.blue { border-color: #b7ddf6; }
     .score-card.red { border-color: #f4c8c0; }
+    .score-card.green { border-color: #bde6cf; }
 
     .player-dot {
       width: 18px;
@@ -112,6 +113,7 @@
 
     .blue .player-dot { color: #1887da; background: #1887da; }
     .red .player-dot { color: #ed6359; background: #ed6359; }
+    .green .player-dot { color: #32a66a; background: #32a66a; }
 
     .score-label { flex: 1; }
     .score-label strong { display: block; font-size: 0.97rem; }
@@ -375,7 +377,7 @@
       <header class="heading">
         <div>
           <h1>Snowfight! <span aria-hidden="true">❄️</span></h1>
-          <p class="subtitle">A snowy showdown for two players</p>
+          <p class="subtitle">A snowy showdown for up to three players</p>
         </div>
         <button class="reset" id="reset" type="button">New game ↻</button>
       </header>
@@ -391,6 +393,11 @@
           <div class="score-label"><strong>Player 2</strong><small>Red jacket</small></div>
           <output class="score" id="score2" aria-label="Player 2 score">0</output>
         </div>
+        <div class="score-card green">
+          <span class="player-dot" aria-hidden="true"></span>
+          <div class="score-label"><strong>Player 3</strong><small id="gamepad-status" role="status" aria-live="polite">Checking gamepad…</small></div>
+          <output class="score" id="score3" aria-label="Player 3 score">0</output>
+        </div>
       </section>
 
       <section class="controls" aria-label="Game controls">
@@ -404,6 +411,12 @@
           <div class="control-title red"><span class="player-dot" aria-hidden="true"></span>Player 2</div>
           <div class="keys" aria-label="Left and right arrows turn, up walks, down throws">
             <kbd>←</kbd><kbd>→</kbd><span>turn</span><kbd>↑</kbd><span>walk</span><kbd>↓</kbd><span>throw</span>
+          </div>
+        </div>
+        <div class="control-card">
+          <div class="control-title green"><span class="player-dot" aria-hidden="true"></span>Player 3 · Gamepad</div>
+          <div class="keys" aria-label="Left stick or D-pad moves, A, Cross, or right trigger throws">
+            <kbd>Stick / D-pad</kbd><span>move</span><kbd>A / Cross / RT</kbd><span>throw</span>
           </div>
         </div>
       </section>
@@ -442,12 +455,21 @@
       const WORLD_SIZE = 100;
       const canvas = document.getElementById("game");
       const ctx = canvas.getContext("2d");
-      const scoreEls = [document.getElementById("score1"), document.getElementById("score2")];
+      const scoreEls = [
+        document.getElementById("score1"),
+        document.getElementById("score2"),
+        document.getElementById("score3")
+      ];
       const messageEl = document.getElementById("message");
+      const gamepadStatusEl = document.getElementById("gamepad-status");
       const keys = new Set();
       const turnSpeed = 2.25;
       const walkSpeed = 13;
       const snowballSpeed = 37;
+      const snowballMaxDistance = 220;
+      const characterAndBallScale = 1.1;
+      const snowballRadius = 0.72 * characterAndBallScale;
+      const gamepadDeadzone = 0.14;
       const clearingObstacles = [
         { x: 17, y: 18, r: 3.2, type: "tree" },
         { x: 34, y: 17, r: 2.8, type: "rock" },
@@ -490,12 +512,16 @@
         };
       });
       const players = [
-        { id: 0, x: 8, y: 50, startX: 8, startY: 50, angle: 0, color: "#1887da", dark: "#1268ad", score: 0, radius: 1.45, throwCooldown: 0, shield: 0 },
-        { id: 1, x: 92, y: 50, startX: 92, startY: 50, angle: Math.PI, color: "#ed6359", dark: "#c54440", score: 0, radius: 1.45, throwCooldown: 0, shield: 0 }
+        { id: 0, x: 8, y: 50, startX: 8, startY: 50, startAngle: 0, angle: 0, color: "#1887da", dark: "#1268ad", score: 0, radius: 1.45 * characterAndBallScale, throwCooldown: 0, shield: 0 },
+        { id: 1, x: 92, y: 50, startX: 92, startY: 50, startAngle: Math.PI, angle: Math.PI, color: "#ed6359", dark: "#c54440", score: 0, radius: 1.45 * characterAndBallScale, throwCooldown: 0, shield: 0 },
+        { id: 2, x: 40, y: 8, startX: 40, startY: 8, startAngle: Math.PI / 4, angle: Math.PI / 4, color: "#32a66a", dark: "#21784c", score: 0, radius: 1.45 * characterAndBallScale, throwCooldown: 0, shield: 0 }
       ];
       let snowballs = [];
       let lastTime = 0;
       let messageTimeout;
+      let gamepadThrowButtonWasPressed = false;
+      let activeGamepadIndex = null;
+      let eventGamepad = null;
 
       function resizeCanvas() {
         const rect = canvas.getBoundingClientRect();
@@ -512,21 +538,67 @@
         messageTimeout = setTimeout(() => messageEl.classList.remove("visible"), 1100);
       }
 
+      function gamepadHasInput(gamepad) {
+        return Boolean(
+          gamepad.axes?.some((axis) => Number.isFinite(axis) && Math.abs(axis) > gamepadDeadzone) ||
+          gamepad.buttons?.some((button) => button?.pressed || button?.value > 0.5)
+        );
+      }
+
+      function getConnectedGamepad(gamepads) {
+        const connectedGamepads = gamepads.filter((gamepad) =>
+          gamepad.connected !== false || gamepadHasInput(gamepad)
+        );
+        const selectedGamepad = connectedGamepads.find((gamepad) =>
+          gamepad.index === activeGamepadIndex && (!eventGamepad || gamepad.id === eventGamepad.id)
+        );
+        const gamepad = selectedGamepad ||
+          (eventGamepad?.connected !== false && eventGamepad?.index === activeGamepadIndex ? eventGamepad : null) ||
+          (eventGamepad?.index === activeGamepadIndex && gamepadHasInput(eventGamepad) ? eventGamepad : null) ||
+          connectedGamepads[0] ||
+          null;
+        if (gamepad) activeGamepadIndex = gamepad.index;
+        return gamepad;
+      }
+
+      function syncGamepadStatus() {
+        const gamepadSupported = typeof navigator.getGamepads === "function";
+        let visibleGamepads = [];
+        let gamepad = null;
+        if (gamepadSupported) {
+          try {
+            visibleGamepads = Array.from(navigator.getGamepads() || []).filter(Boolean);
+            gamepad = getConnectedGamepad(visibleGamepads);
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            const status = `Gamepad access error: ${detail}`;
+            if (gamepadStatusEl.textContent !== status) gamepadStatusEl.textContent = status;
+            return null;
+          }
+        }
+        const inputDetected = Boolean(gamepad && gamepadHasInput(gamepad));
+        const gamepadName = gamepad?.id || (gamepad ? `Gamepad ${gamepad.index + 1}` : "");
+        const status = !gamepadSupported ? "Gamepad unavailable"
+          : gamepad ? `Connected: ${gamepadName} · ${inputDetected ? "input detected" : "waiting for input"}`
+            : visibleGamepads.length
+              ? `No active gamepad (Edge reports: ${visibleGamepads.map((pad) => `${pad.id || `Gamepad ${pad.index + 1}`} · ${pad.connected === false ? "inactive" : "connected"}`).join(", ")})`
+              : "No gamepad detected (Edge reports 0 devices)";
+        if (gamepadStatusEl.textContent !== status) gamepadStatusEl.textContent = status;
+        return gamepad;
+      }
+
       function resetGame() {
-        players[0].x = players[0].startX;
-        players[0].y = players[0].startY;
-        players[0].angle = 0;
-        players[0].score = 0;
-        players[0].throwCooldown = 0;
-        players[0].shield = 0;
-        players[1].x = players[1].startX;
-        players[1].y = players[1].startY;
-        players[1].angle = Math.PI;
-        players[1].score = 0;
-        players[1].throwCooldown = 0;
-        players[1].shield = 0;
+        for (const player of players) {
+          player.x = player.startX;
+          player.y = player.startY;
+          player.angle = player.startAngle;
+          player.score = 0;
+          player.throwCooldown = 0;
+          player.shield = 0;
+        }
         snowballs = [];
         keys.clear();
+        gamepadThrowButtonWasPressed = false;
         scoreEls.forEach((el) => { el.textContent = "0"; });
         messageEl.classList.remove("visible");
         draw();
@@ -541,6 +613,10 @@
       function startGame() {
         riverActive = selectedMap === "river";
         obstacles = riverActive ? riverObstacles : clearingObstacles;
+        const gamepadPlayer = players[2];
+        gamepadPlayer.startX = riverActive ? 65 : 40;
+        gamepadPlayer.startY = 8;
+        gamepadPlayer.startAngle = riverActive ? Math.PI : Math.PI / 4;
         resetGame();
         mapPickerEl.hidden = true;
         gameStarted = true;
@@ -548,15 +624,15 @@
 
       function throwSnowball(player) {
         if (player.throwCooldown > 0) return;
-        const nose = player.radius + 0.5;
+        const nose = player.radius + snowballRadius + 0.05;
         snowballs.push({
           x: player.x + Math.cos(player.angle) * nose,
           y: player.y + Math.sin(player.angle) * nose,
           vx: Math.cos(player.angle) * snowballSpeed,
           vy: Math.sin(player.angle) * snowballSpeed,
           owner: player.id,
-          radius: 0.72,
-          life: 3
+          radius: snowballRadius,
+          life: snowballMaxDistance / snowballSpeed
         });
         player.throwCooldown = 0.48;
       }
@@ -680,17 +756,19 @@
 
           let hitPlayer = false;
           for (const target of players) {
-            if (target.id === ball.owner) continue;
             const hitRadius = ball.radius + target.radius;
             if (segmentDistanceSquared(ball.x, ball.y, endX, endY, target.x, target.y) < hitRadius * hitRadius) {
               if (target.shield <= 0) {
-                players[ball.owner].score += 1;
-                scoreEls[ball.owner].textContent = String(players[ball.owner].score);
+                const selfHit = target.id === ball.owner;
+                if (!selfHit) {
+                  players[ball.owner].score += 1;
+                  scoreEls[ball.owner].textContent = String(players[ball.owner].score);
+                }
                 target.x = target.startX;
                 target.y = target.startY;
-                target.angle = target.id === 0 ? 0 : Math.PI;
+                target.angle = target.startAngle;
                 target.shield = 1.5;
-                showMessage(`Player ${ball.owner + 1} scores!`);
+                showMessage(selfHit ? `Player ${target.id + 1} hit themselves!` : `Player ${ball.owner + 1} scores!`);
               }
               hitPlayer = true;
               break;
@@ -709,10 +787,44 @@
         snowballs = remaining;
       }
 
-      function update(dt) {
+      function update(dt, gamepad) {
         for (const player of players) {
           player.throwCooldown = Math.max(0, player.throwCooldown - dt);
           player.shield = Math.max(0, player.shield - dt);
+          if (player.id === 2) {
+            if (!gamepad) {
+              gamepadThrowButtonWasPressed = false;
+              continue;
+            }
+            const axisX = gamepad.axes?.[0] ?? 0;
+            const axisY = gamepad.axes?.[1] ?? 0;
+            const alternateAxisX = gamepad.axes?.[2] ?? 0;
+            const alternateAxisY = gamepad.axes?.[3] ?? 0;
+            const buttonPressed = (index) => {
+              const button = gamepad.buttons?.[index];
+              return Boolean(button?.pressed || button?.value > 0.5);
+            };
+            const primaryStickActive = Math.hypot(axisX, axisY) > gamepadDeadzone;
+            const alternateStickActive = Math.hypot(alternateAxisX, alternateAxisY) > gamepadDeadzone;
+            const moveX = primaryStickActive ? axisX
+              : alternateStickActive ? alternateAxisX
+                : Number(buttonPressed(15)) - Number(buttonPressed(14));
+            const moveY = primaryStickActive ? axisY
+              : alternateStickActive ? alternateAxisY
+                : Number(buttonPressed(13)) - Number(buttonPressed(12));
+            const movement = Math.hypot(moveX, moveY);
+            if (movement > gamepadDeadzone) {
+              const normalizedX = moveX / movement;
+              const normalizedY = moveY / movement;
+              const speed = walkSpeed * Math.min(movement, 1);
+              player.angle = Math.atan2(moveY, moveX);
+              movePlayer(player, normalizedX * speed * dt, normalizedY * speed * dt);
+            }
+            const throwPressed = buttonPressed(0) || buttonPressed(7);
+            if (throwPressed && !gamepadThrowButtonWasPressed) throwSnowball(player);
+            gamepadThrowButtonWasPressed = throwPressed;
+            continue;
+          }
           const left = player.id === 0 ? keys.has("KeyA") : keys.has("ArrowLeft");
           const right = player.id === 0 ? keys.has("KeyD") : keys.has("ArrowRight");
           const forward = player.id === 0 ? keys.has("KeyW") : keys.has("ArrowUp");
@@ -772,6 +884,7 @@
         ctx.save();
         ctx.translate(player.x, player.y);
         ctx.rotate(player.angle);
+        ctx.scale(characterAndBallScale, characterAndBallScale);
 
         ctx.fillStyle = "#a9c8d3";
         ctx.beginPath();
@@ -954,7 +1067,7 @@
         for (const ball of snowballs) {
           ctx.fillStyle = "#b8dce9";
           ctx.beginPath();
-          ctx.arc(ball.x + 0.16, ball.y + 0.2, ball.radius * 1.08, 0, Math.PI * 2);
+          ctx.arc(ball.x + 0.16 * characterAndBallScale, ball.y + 0.2 * characterAndBallScale, ball.radius * 1.08, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = "#fff";
           ctx.beginPath();
@@ -962,7 +1075,7 @@
           ctx.fill();
           ctx.fillStyle = "#d8eff7";
           ctx.beginPath();
-          ctx.arc(ball.x - 0.12, ball.y - 0.13, ball.radius * 0.35, 0, Math.PI * 2);
+          ctx.arc(ball.x - 0.12 * characterAndBallScale, ball.y - 0.13 * characterAndBallScale, ball.radius * 0.35, 0, Math.PI * 2);
           ctx.fill();
         }
 
@@ -979,7 +1092,8 @@
         if (!lastTime) lastTime = time;
         const dt = Math.min((time - lastTime) / 1000, 0.05);
         lastTime = time;
-        if (gameStarted) update(dt);
+        const gamepad = syncGamepadStatus();
+        if (gameStarted) update(dt, gamepad);
         draw();
         requestAnimationFrame(frame);
       }
@@ -995,6 +1109,23 @@
       });
       window.addEventListener("keyup", (event) => keys.delete(event.code));
       window.addEventListener("blur", () => keys.clear());
+      window.addEventListener("focus", syncGamepadStatus);
+      window.addEventListener("pointerdown", syncGamepadStatus);
+      document.addEventListener("visibilitychange", syncGamepadStatus);
+      window.addEventListener("gamepadconnected", (event) => {
+        eventGamepad = event.gamepad;
+        activeGamepadIndex = event.gamepad?.index ?? null;
+        syncGamepadStatus();
+      });
+      window.addEventListener("gamepaddisconnected", (event) => {
+        if (activeGamepadIndex === event.gamepad?.index &&
+          (!eventGamepad || eventGamepad.id === event.gamepad?.id)) {
+          activeGamepadIndex = null;
+          eventGamepad = null;
+        }
+        gamepadThrowButtonWasPressed = false;
+        syncGamepadStatus();
+      });
       window.addEventListener("resize", resizeCanvas);
       document.getElementById("reset").addEventListener("click", openMapPicker);
       mapOptionEls.forEach((option) => {
